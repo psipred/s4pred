@@ -16,8 +16,9 @@ import os
 
 import numpy as np
 
-from network import S4PRED
+from network import S4PRED, GRUnet
 from utilities import loadfasta
+from dssp_viterbi import decode_dssp_viterbi
 
 
 # =============================================================================
@@ -46,6 +47,10 @@ parser.add_argument('-p','--prefix', metavar='n', type=str, default=None,
                    help='Use prefix for output filenames, rather than stdout (default; None).')
 parser.add_argument('-T','--threads', metavar='n', type=int, default=None,
                    help='Number of CPU threads to use for inference (default; Number of CPU cores).')
+parser.add_argument('--no-dssp-viterbi', default=False, action='store_true',
+                   help='Disable 7-state Semi-Markov DSSP Viterbi decoding (H>=3, E>=2, Term=C) and use raw argmax.')
+parser.add_argument('--soup', default=False, action='store_true',
+                   help='Use Uniform Model Soup (parameter-averaged single GRUnet) for ~5x faster CPU inference.')
 args = parser.parse_args()
 args_dict=vars(args)
 
@@ -61,15 +66,6 @@ if args_dict['threads']:
 if args_dict['device']=='cpu': device = torch.device('cpu:0') 
 if args_dict['device']=='gpu': device = torch.device("cuda:0") 
 
-s4pred=S4PRED().to(device)
-
-s4pred.eval()
-# Setting requires_grad is redundant but pytorch has been weird in the past
-s4pred.requires_grad=False
-
-
-# Loading model parameters 
-
 scriptdir = os.path.dirname(os.path.realpath(__file__))
                             
 weight_files=['/weights/weights_1.pt',
@@ -78,15 +74,21 @@ weight_files=['/weights/weights_1.pt',
               '/weights/weights_4.pt',
               '/weights/weights_5.pt']
 
-# Manually listing for clarity and hot swapping in future
-# Inelegant, ugly ugly, to be cleaned up in the future
-s4pred.model_1.load_state_dict(torch.load(scriptdir + weight_files[0], map_location=lambda storage, loc: storage))
-s4pred.model_2.load_state_dict(torch.load(scriptdir + weight_files[1], map_location=lambda storage, loc: storage))
-s4pred.model_3.load_state_dict(torch.load(scriptdir + weight_files[2], map_location=lambda storage, loc: storage))
-s4pred.model_4.load_state_dict(torch.load(scriptdir + weight_files[3], map_location=lambda storage, loc: storage))
-s4pred.model_5.load_state_dict(torch.load(scriptdir + weight_files[4], map_location=lambda storage, loc: storage))
+if args_dict['soup']:
+    sds = [torch.load(scriptdir + wf, map_location=lambda storage, loc: storage) for wf in weight_files]
+    avg_sd = {k: sum(sd[k] for sd in sds) / len(sds) for k in sds[0].keys()}
+    s4pred = GRUnet().to(device)
+    s4pred.load_state_dict(avg_sd)
+else:
+    s4pred=S4PRED().to(device)
+    s4pred.model_1.load_state_dict(torch.load(scriptdir + weight_files[0], map_location=lambda storage, loc: storage))
+    s4pred.model_2.load_state_dict(torch.load(scriptdir + weight_files[1], map_location=lambda storage, loc: storage))
+    s4pred.model_3.load_state_dict(torch.load(scriptdir + weight_files[2], map_location=lambda storage, loc: storage))
+    s4pred.model_4.load_state_dict(torch.load(scriptdir + weight_files[3], map_location=lambda storage, loc: storage))
+    s4pred.model_5.load_state_dict(torch.load(scriptdir + weight_files[4], map_location=lambda storage, loc: storage))
 
-
+s4pred.eval()
+s4pred.requires_grad_(False)
 
 
 # =============================================================================
@@ -98,17 +100,19 @@ seqs = loadfasta(args_dict['input'])
 
 def predict_sequence(data):
     with torch.no_grad():
-        ss_conf=s4pred(torch.tensor([data[1]]).to(device))
-        ss=ss_conf.argmax(-1)
+        ss_logp=s4pred(torch.tensor([data[1]]).to(device))
         # move the confidence scores out of log space
-        ss_conf=ss_conf.exp()
+        ss_conf=ss_logp.exp()
         # renormalize to assuage any precision issues
-        tsum=ss_conf.sum(-1)
-        tsum=torch.cat((tsum.unsqueeze(1),tsum.unsqueeze(1),tsum.unsqueeze(1)),1)
-        ss_conf/=tsum
-        ss=ss.cpu().numpy()
-        ss_conf=ss_conf.cpu().numpy()
-    return ss, ss_conf
+        tsum=ss_conf.sum(-1, keepdim=True)
+        ss_conf=ss_conf/tsum
+        ss_conf_np=ss_conf.cpu().numpy()
+        if args_dict['no_dssp_viterbi']:
+            ss=ss_logp.argmax(-1).cpu().numpy()
+        else:
+            norm_logp=np.log(np.clip(ss_conf_np, 1e-12, 1.0))
+            ss=decode_dssp_viterbi(norm_logp, force_termini_c=True)
+    return ss, ss_conf_np
 
 # =============================================================================
 # Output helpers

@@ -48,7 +48,8 @@ def loadfasta(fasta_file="test_seqs.fas"):
         name = record.name
         seq = str(record.seq)
         # Sanity checks for lowercase characters, gaps, etc.
-        name = name.rstrip().upper().replace('-','')
+        name = name.rstrip()
+        seq = seq.rstrip().upper().replace('-','')
         iseq = aas2int(seq)
         sequences.append([name,iseq,seq])
     
