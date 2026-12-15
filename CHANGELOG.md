@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 This format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project would like to in spirit adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-11
+
+### Added
+
+- Zero-parameter 7-state Semi-Markov DSSP Viterbi decoder in `dssp_viterbi.py`, enabled by default in `run_model.py` (`--no-dssp-viterbi` to revert to raw per-residue argmax). Enforces universal DSSP structural constraints (minimum helix length >= 3, minimum strand length >= 2, terminal coil residues) with zero transition weights (no Markov double-counting), improving CB513 Q3 (74.743% -> 74.817% micro, 75.279% -> 75.338% macro) and SOV'99 (70.97% -> 71.72%).
+- Optional `--soup` flag in `run_model.py` to run a parameter-averaged Uniform Model Soup single `GRUnet` for ~5x faster CPU inference while still exceeding stock 5-model S4PRED accuracy when paired with DSSP Viterbi decoding.
+
+### Changed
+
+- Updated output format header version strings (`VFORMAT`/`HFORMAT`) in `run_model.py` and version badge in `README.md` to `1.3.0`.
+- Fixed parameter freezing in `run_model.py` to call `s4pred.requires_grad_(False)` instead of setting an attribute.
+
+### Fixed
+
+- Fixed input sequence sanitization bug in `utilities.py` (`loadfasta`) where `.upper().replace('-', '')` was applied to `name` instead of `seq`, which previously caused lowercase FASTA residues to be mapped to unknown (`X`).
+
 ## [1.2.6] - 2023-01-28
 
 ### Added
